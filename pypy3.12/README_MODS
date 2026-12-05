@@ -177,3 +177,24 @@ diff pypy3.12-v8.0.0-src/lib-python/3/multiprocessing/connection.py pypy3.12-v8.
 >             finally:
 >                 if m is not mv:
 >                     m.release()
+# ----------------------------------------------------------------------
+diff pypy3.12-v8.0.1-src/pypy/module/_multiprocessing/interp_semaphore.py pypy3.12-v8.1.1-src/pypy/module/_multiprocessing/interp_semaphore.py
+171c171
+<                     (c_tv_sec == now[0] and c_tv_nsec <= now[1])):
+---
+>                     (c_tv_sec == now[0] and c_tv_nsec <= now[1] * 1000)):
+178c178
+<                                     (c_tv_nsec - now[1]))
+---
+>                                     (c_tv_nsec / 1000 - now[1]))
+diff pypy3.12-v8.0.1-src/pypy/module/_multiprocessing/test/test_semaphore.py pypy3.12-v8.1.1-src/pypy/module/_multiprocessing/test/test_semaphore.py
+143a144,148
+>         import time
+>         start = time.time()
+>         for i in range(3):
+>             assert sem.acquire(timeout=0.1) == False
+>         assert time.time() - start < 1.0
+diff pypy3.12-v8.0.1-src/lib-python/3/multiprocessing/managers.py pypy3.12-v8.1.1-src/lib-python/3/multiprocessing/managers.py
+732a733
+>                 conn.close()  # PyPy: don't leave it to the GC
+

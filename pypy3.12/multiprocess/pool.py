@@ -571,12 +571,84 @@ class Pool(object):
         util.debug('task handler exiting')
 
     @staticmethod
+    def _extract_job_and_index(buf):
+        try:
+            import pickletools
+            buf.seek(0)
+            header_ints = []
+            memo = {}
+            last_val = None
+            for op, arg, _ in pickletools.genops(buf):
+                name = op.name
+                if name in ('PROTO', 'FRAME', 'MARK'):
+                    continue
+                if name in ('INT', 'BININT', 'BININT1', 'BININT2',
+                            'LONG', 'LONG1', 'LONG4'):
+                    last_val = int(arg)
+                    header_ints.append(last_val)
+                    if len(header_ints) == 2:
+                        return header_ints[0], header_ints[1]
+                elif name == 'MEMOIZE':
+                    memo[len(memo)] = last_val
+                elif name in ('PUT', 'BINPUT', 'LONG_BINPUT'):
+                    memo[arg] = last_val
+                elif name in ('GET', 'BINGET', 'LONG_BINGET') and arg in memo:
+                    last_val = memo[arg]
+                    header_ints.append(last_val)
+                    if len(header_ints) == 2:
+                        return header_ints[0], header_ints[1]
+                else:
+                    break
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _set_unpickle_error(res_obj, exc):
+        if isinstance(res_obj, IMapUnorderedIterator):
+            res_obj._set(0, (False, exc))
+        elif isinstance(res_obj, IMapIterator):
+            idx = res_obj._index
+            while idx in res_obj._unsorted:
+                idx += 1
+            res_obj._set(idx, (False, exc))
+        else:
+            res_obj._set(0, (False, exc))
+
+    @classmethod
+    def _recv_task(cls, reader, get, loads):
+        if loads is not None:
+            reader._check_closed()
+            reader._check_readable()
+            buf = reader._recv_bytes()
+            try:
+                with buf.getbuffer() as view:
+                    return True, loads(view)
+            except Exception as e:
+                job_idx = cls._extract_job_and_index(buf)
+                if job_idx is not None:
+                    return True, (job_idx[0], job_idx[1], (False, e))
+                return False, e
+        try:
+            return True, get()
+        except (OSError, EOFError):
+            raise
+        except Exception as e:
+            return False, e
+
+    @staticmethod
     def _handle_results(outqueue, get, cache):
         thread = threading.current_thread()
+        reader = getattr(outqueue, '_reader', None)
+        if reader is not None and get == getattr(reader, 'recv', None):
+            from .reduction import ForkingPickler
+            loads = ForkingPickler.loads
+        else:
+            loads = None
 
         while 1:
             try:
-                task = get()
+                decoded, task = Pool._recv_task(reader, get, loads)
             except (OSError, EOFError):
                 util.debug('result handler got EOFError/OSError -- exiting')
                 return
@@ -585,6 +657,13 @@ class Pool(object):
                 assert thread._state == TERMINATE, "Thread not in TERMINATE"
                 util.debug('result handler found thread._state=TERMINATE')
                 break
+
+            if not decoded:
+                util.debug('result handler failed to decode result: %s', task)
+                if len(cache) == 1:
+                    Pool._set_unpickle_error(next(iter(cache.values())), task)
+                task = None
+                continue
 
             if task is None:
                 util.debug('result handler got sentinel')
@@ -599,10 +678,17 @@ class Pool(object):
 
         while cache and thread._state != TERMINATE:
             try:
-                task = get()
+                decoded, task = Pool._recv_task(reader, get, loads)
             except (OSError, EOFError):
                 util.debug('result handler got EOFError/OSError -- exiting')
                 return
+
+            if not decoded:
+                util.debug('result handler failed to decode result: %s', task)
+                if len(cache) == 1:
+                    Pool._set_unpickle_error(next(iter(cache.values())), task)
+                task = None
+                continue
 
             if task is None:
                 util.debug('result handler ignoring extra sentinel')
@@ -623,7 +709,12 @@ class Pool(object):
                 for i in range(10):
                     if not outqueue._reader.poll():
                         break
-                    get()
+                    try:
+                        get()
+                    except (OSError, EOFError):
+                        raise
+                    except Exception:
+                        pass
             except (OSError, EOFError):
                 pass
 

@@ -64,6 +64,18 @@ def _cleanup():
         if (child_popen := p._popen) and child_popen.poll() is not None:
             _children.discard(p)
 
+def _sync_logging_process_name(proc, name):
+    '''
+    Sync stdlib multiprocessing process name so logging reports processName.
+    '''
+    try:
+        import multiprocessing
+        mp_proc = multiprocessing.current_process()
+    except Exception:
+        return
+    if mp_proc is not proc:
+        mp_proc.name = name
+
 #
 # The `Process` class
 #
@@ -201,6 +213,8 @@ class BaseProcess(object):
     def name(self, name):
         assert isinstance(name, str), 'name must be a string'
         self._name = name
+        if self is _current_process:
+            _sync_logging_process_name(self, name)
 
     @property
     def daemon(self):
@@ -306,6 +320,7 @@ class BaseProcess(object):
             util._close_stdin()
             old_process = _current_process
             _current_process = self
+            _sync_logging_process_name(self, self._name)
             _parent_process = _ParentProcess(
                 self._parent_name, self._parent_pid, parent_sentinel)
             if threading._HAVE_THREAD_NATIVE_ID:
